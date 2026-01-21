@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Генератор акта</title>
+  <style>
+    :root { --gap: 12px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; background: #f5f5f7; }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 18px; }
+    .card { background: #fff; border-radius: 16px; padding: 18px; box-shadow: 0 8px 30px rgba(0,0,0,.06); }
+    h1 { font-size: 20px; margin: 0 0 10px; }
+    .muted { color: #666; font-size: 13px; margin-bottom: 16px; }
+    form { display: grid; grid-template-columns: 1fr; gap: var(--gap); }
+    @media (min-width: 640px) {
+      .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+    }
+    label { font-size: 14px; font-weight: 600; }
+    input, select {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 16px;
+      border: 1px solid #d6d6da;
+      border-radius: 12px;
+      outline: none;
+      background: #fff;
+      box-sizing: border-box;
+    }
+    input:focus, select:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.15); }
+    .error { background: #fff1f2; border: 1px solid #fecdd3; color: #9f1239; padding: 10px 12px; border-radius: 12px; font-size: 14px; }
+    button {
+      padding: 14px 16px;
+      font-size: 16px;
+      border: 0;
+      border-radius: 12px;
+      background: #2563eb;
+      color: #fff;
+      cursor: pointer;
+    }
+    button:active { transform: translateY(1px); }
+    .hint { font-size: 12px; color: #666; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Форма генерации акта</h1>
+      <div class="muted">3 поля: ФИО, сумма (руб/коп), дата акта. Остальное подтягивается автоматически.</div>
+
+      {% if error %}
+        <div class="error">{{ error }}</div>
+      {% endif %}
+
+      <form method="POST" action="/generate">
+        <div>
+          <label for="fio">ФИО исполнителя</label>
+          <select id="fio" name="fio" required>
+            <option value="">Выберите из списка</option>
+            {% for fio in fio_list %}
+              <option value="{{ fio }}">{{ fio }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="rub">Сумма — рубли</label>
+            <input id="rub" name="rub" inputmode="numeric" pattern="[0-9]*" placeholder="Напр., 12000" required />
+          </div>
+          <div>
+            <label for="kop">Сумма — копейки</label>
+            <input id="kop" name="kop" inputmode="numeric" pattern="[0-9]*" placeholder="0–99" required />
+          </div>
+        </div>
+
+        <div>
+          <label for="act_date">Дата составления акта</label>
+          <input id="act_date" name="act_date" type="date" value="{{ today }}" required />
+          <div class="hint">По умолчанию стоит сегодня, но можно изменить.</div>
+        </div>
+
+        <button type="submit">Сформировать акт (.docx)</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
