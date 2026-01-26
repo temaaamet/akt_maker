@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import io
@@ -5,175 +6,135 @@ import json
 import os
 from datetime import datetime, date
 from pathlib import Path
+import zipfile
 
 from flask import Flask, render_template, request, send_file
 from docxtpl import DocxTemplate
 
 APP_DIR = Path(__file__).resolve().parent
-TEMPLATE_PATH = APP_DIR / "TEMPLATE_ACT.docx"
-PERFORMERS_PATH = APP_DIR / "performers.json"
+TEMPLATE_MG = APP_DIR / "TEMPLATE_MG.docx"
+TEMPLATE_SV = APP_DIR / "TEMPLATE_SV.docx"
+PERFORMERS = APP_DIR / "performers.json"
 
-# Цена за 1 машину
-TARGET_PRICE_RUB = 10000
-MIN_PRICE_RUB = 5000
-MAX_PRICE_RUB = 20000
+TARGET = 10000
+MIN_P = 5000
+MAX_P = 20000
 
-MONTHS_RU_GEN = [
-    "января", "февраля", "марта", "апреля", "мая", "июня",
-    "июля", "августа", "сентября", "октября", "ноября", "декабря",
-]
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
+          "июля", "августа", "сентября", "октября", "ноября", "декабря"]
 
-def money_to_str(rub: int, kop: int) -> str:
-    return f"{rub} руб. {kop:02d} коп."
+def money(r, k): return f"{r} руб. {k:02d} коп."
+def to_kop(r, k): return r * 100 + k
+def parts(d): return d.day, MONTHS[d.month-1], d.year
 
-def rubkop_to_kop(rub: int, kop: int) -> int:
-    return rub * 100 + kop
-
-def date_to_parts(d: date) -> tuple[int, str, int]:
-    return d.day, MONTHS_RU_GEN[d.month - 1], d.year
-
-def pick_qty_and_price(total_kop: int) -> tuple[int, int] | None:
-    if total_kop <= 0:
-        return None
-
-    target = TARGET_PRICE_RUB * 100
-    min_p = MIN_PRICE_RUB * 100
-    max_p = MAX_PRICE_RUB * 100
-
-    min_qty = max(1, (total_kop + max_p - 1) // max_p)
-    max_qty = max(1, total_kop // min_p)
-
-    best = None
-    best_diff = float('inf')
-
-    for qty in range(int(min_qty), int(max_qty) + 1):
-        if total_kop % qty != 0:
-            continue
-        price_kop = total_kop // qty
-        if not (min_p <= price_kop <= max_p):
-            continue
-        diff = abs(price_kop - target)
-        if diff < best_diff:
-            best = (qty, price_kop)
-            best_diff = diff
-
+def pick(total_kop):
+    if total_kop <= 0: return None
+    t = TARGET * 100; mn = MIN_P * 100; mx = MAX_P * 100
+    minq = max(1, (total_kop + mx - 1) // mx)
+    maxq = max(1, total_kop // mn)
+    best, diff = None, float('inf')
+    for q in range(int(minq), int(maxq)+1):
+        if total_kop % q != 0: continue
+        pk = total_kop // q
+        if not (mn <= pk <= mx): continue
+        dd = abs(pk - t)
+        if dd < diff:
+            best, diff = (q, pk), dd
     return best
 
-def load_performers() -> list[dict]:
-    with open(PERFORMERS_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
+def load(): 
+    with open(PERFORMERS, "r", encoding="utf-8") as f: return json.load(f)
 
-def find_performer(performers: list[dict], fio: str) -> dict | None:
-    fio_norm = " ".join(fio.split()).strip()
-    for p in performers:
-        if "fio" in p and " ".join(p["fio"].split()).strip() == fio_norm:
+def find(fios, fio):
+    n = " ".join(fio.split()).strip()
+    for p in fios:
+        if "fio" in p and " ".join(p["fio"].split()).strip() == n:
             return p
     return None
 
-def parse_int(label: str, value: str) -> int:
-    try:
-        return int(str(value).strip())
-    except Exception:
-        raise ValueError(f"Поле '{label}' должно быть числом")
+def intv(l, v):
+    try: return int(str(v).strip())
+    except: raise ValueError(f"{l} — число")
 
 app = Flask(__name__)
 
 @app.route("/", methods=["GET"])
-def index():
-    performers = load_performers()
-    fio_list = [p["fio"] for p in performers]
-    today = date.today().isoformat()
-    return render_template("form.html", fio_list=fio_list, today=today)
+def home():
+    return render_template("form.html", fio_list=[p["fio"] for p in load()], today=date.today().isoformat())
 
 @app.route("/generate", methods=["POST"])
-def generate():
-    performers = load_performers()
+def gen():
+    ps = load()
+    fio = request.form.get("fio", "").strip()
+    dt_raw = request.form.get("act_date", "").strip()
+    mgr = request.form.get("sum_mg_rub", "").strip()
+    mgk = request.form.get("sum_mg_kop", "0").strip()
+    svr = request.form.get("sum_sv_rub", "").strip()
+    svk = request.form.get("sum_sv_kop", "0").strip()
 
-    fio = (request.form.get("fio") or "").strip()
-    rub_raw = (request.form.get("rub") or "").strip()
-    kop_raw = (request.form.get("kop") or "").strip()
-    act_date_raw = (request.form.get("act_date") or "").strip()
+    if not fio or not dt_raw:
+        return render_template("form.html", fio_list=[p["fio"] for p in ps], today=date.today().isoformat(), error="ФИО или дата"), 400
 
-    error = None
-    if not fio: error = "Выбери ФИО."
-    elif not rub_raw: error = "Впиши рубли."
-    elif kop_raw == "": error = "Впиши копейки (можно 0)."
-    elif not act_date_raw: error = "Выбери дату акта."
-
-    if error:
-        fio_list = [p["fio"] for p in performers]
-        return render_template("form.html", fio_list=fio_list, today=date.today().isoformat(), error=error), 400
-
-    p = find_performer(performers, fio)
-    if not p:
-        fio_list = [pp["fio"] for pp in performers]
-        return render_template("form.html", fio_list=fio_list, today=date.today().isoformat(), error="Не нашёл это ФИО."), 400
-
-    rub = parse_int("Рубли", rub_raw)
-    kop = parse_int("Копейки", kop_raw)
-
-    if rub < 0:
-        return render_template("form.html", fio_list=[pp["fio"] for pp in performers], today=date.today().isoformat(), error="Рубли < 0."), 400
-    if kop < 0 or kop > 99:
-        return render_template("form.html", fio_list=[pp["fio"] for pp in performers], today=date.today().isoformat(), error="Копейки 0–99."), 400
+    p = find(ps, fio)
+    if not p: return render_template("form.html", fio_list=[pp["fio"] for pp in ps], today=date.today().isoformat(), error="ФИО нет"), 400
 
     try:
-        act_date = datetime.strptime(act_date_raw, "%Y-%m-%d").date()
-        contract_number_clean = p["contract_number"].replace(" ", "").replace("/", "").replace("-", "")
-        act_date_clean = act_date.strftime("%d%m%Y")
-        act_number = f"{contract_number_clean}{act_date_clean}"
-    except Exception:
-        return render_template("form.html", fio_list=[pp["fio"] for pp in performers], today=date.today().isoformat(), error="Дата: ГГГГ-ММ-ДД."), 400
+        dt = datetime.strptime(dt_raw, "%Y-%m-%d").date()
+        day, mon, year = parts(dt)
+        dstr = dt.strftime("%d%m%Y")
+        cn_mg = p["contract_number"].replace(" ", "").replace("/", "").replace("-", "")
+        cn_sv = p["contract_number_sv"].replace(" ", "").replace("/", "").replace("-", "")
+        num_mg = f"{cn_mg}{dstr}"
+        num_sv = f"{cn_sv}{dstr}"
+    except:
+        return render_template("form.html", fio_list=[pp["fio"] for pp in ps], today=date.today().isoformat(), error="Дата ГГГГ-ММ-ДД"), 400
 
-    act_day, act_month, act_year = date_to_parts(act_date)
+    kmg = to_kop(intv("МГ руб", mgr), intv("МГ коп", mgk))
+    ksv = to_kop(intv("СВ руб", svr), intv("СВ коп", svk))
 
-    entered_kop = rubkop_to_kop(rub, kop)
-    if entered_kop <= 0:
-        fio_list = [pp["fio"] for pp in performers]
-        return render_template("form.html", fio_list=fio_list, today=date.today().isoformat(), error="Сумма > 0."), 400
+    if kmg <= 0 and ksv <= 0:
+        return render_template("form.html", fio_list=[pp["fio"] for pp in ps], today=date.today().isoformat(), error="Сумма >0"), 400
 
-    picked = pick_qty_and_price(entered_kop)
-    if picked is None:
-        fio_list = [pp["fio"] for pp in performers]
-        return render_template("form.html", fio_list=fio_list, today=date.today().isoformat(),
-                               error=f"Нет цены в {MIN_PRICE_RUB}–{MAX_PRICE_RUB} ₽ с целым делением."), 400
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
+        if kmg > 0:
+            res = pick(kmg)
+            if not res: return render_template("form.html", fio_list=[pp["fio"] for pp in ps], today=date.today().isoformat(), error="МГ — нет цены"), 400
+            q, pk = res
+            tr = kmg // 100; tk = kmg % 100; pr = pk // 100; pkrem = pk % 100
+            ctx = {
+                "act_number": num_mg, "act_day": day, "act_month": mon, "act_year": year,
+                "contractor_name": p["fio"], "contractor_inn": p["inn"],
+                "contract_number": p["contract_number"], "contract_date": p.get("contract_date", ""),
+                "qty": int(q), "price_per_unit": money(int(pr), int(pkrem)),
+                "total_sum": money(int(tr), int(tk)),
+                "total_words": f"{int(tr)} РУБ. {int(tk):02d} КОП."
+            }
+            d = DocxTemplate(str(TEMPLATE_MG))
+            d.render(ctx)
+            b = io.BytesIO(); d.save(b); b.seek(0)
+            z.writestr(f"Акт_МГ_{num_mg}_{fio.replace(' ', '_')}_{dt.strftime('%Y-%m-%d')}.docx", b.getvalue())
 
-    qty, price_kop = picked
+        if ksv > 0:
+            res = pick(ksv)
+            if not res: return render_template("form.html", fio_list=[pp["fio"] for pp in ps], today=date.today().isoformat(), error="СВ — нет цены"), 400
+            q, pk = res
+            tr = ksv // 100; tk = ksv % 100; pr = pk // 100; pkrem = pk % 100
+            ctx = {
+                "act_number": num_sv, "act_day": day, "act_month": mon, "act_year": year,
+                "contractor_name": p["fio"], "contractor_inn": p["inn"],
+                "contract_number": p["contract_number_sv"], "contract_date": p.get("contract_date", ""),
+                "qty": int(q), "price_per_unit": money(int(pr), int(pkrem)),
+                "total_sum": money(int(tr), int(tk)),
+                "total_words": f"{int(tr)} РУБ. {int(tk):02d} КОП."
+            }
+            d = DocxTemplate(str(TEMPLATE_SV))
+            d.render(ctx)
+            b = io.BytesIO(); d.save(b); b.seek(0)
+            z.writestr(f"Акт_СВ_{num_sv}_{fio.replace(' ', '_')}_{dt.strftime('%Y-%m-%d')}.docx", b.getvalue())
 
-    total_rub = entered_kop // 100
-    total_kop_rem = entered_kop % 100
-    price_rub = price_kop // 100
-    price_kop_rem = price_kop % 100
-
-    context = {
-        "act_number": act_number,
-        "act_day": act_day,
-        "act_month": act_month,
-        "act_year": act_year,
-        "contractor_name": p["fio"],
-        "contractor_inn": p["inn"],
-        "contract_number": p["contract_number"],
-        "contract_date": p.get("contract_date", ""),
-        "qty": int(qty),
-        "price_per_unit": money_to_str(int(price_rub), int(price_kop_rem)),
-        "total_sum": money_to_str(int(total_rub), int(total_kop_rem)),
-        "total_words": f"{int(total_rub)} РУБ. {int(total_kop_rem):02d} КОП.",
-    }
-
-    doc = DocxTemplate(str(TEMPLATE_PATH))
-    doc.render(context)
-
-    buf = io.BytesIO()
-    doc.save(buf)
-    buf.seek(0)
-
-    download_name = f"Акт_{act_number}_{fio.replace(' ', '_')}_{act_date.strftime('%Y-%m-%d')}.docx"
-    return send_file(
-        buf,
-        as_attachment=True,
-        download_name=download_name,
-        mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    )
+    zbuf.seek(0)
+    return send_file(zbuf, as_attachment=True, download_name=f"Акты_{fio.replace(' ', '_')}_{dt.strftime('%Y-%m-%d')}.zip", mimetype="application/zip")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")), debug=True)
