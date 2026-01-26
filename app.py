@@ -15,9 +15,9 @@ TEMPLATE_PATH = APP_DIR / "TEMPLATE_ACT.docx"
 PERFORMERS_PATH = APP_DIR / "performers.json"
 
 # Цена за 1 машину (фикс)
-TARGET_PRICE_RUB = 4000
-MIN_PRICE_RUB = 3900
-MAX_PRICE_RUB = 5900
+TARGET_PRICE_RUB = 10000
+MIN_PRICE_RUB = 5000
+MAX_PRICE_RUB = 20000
 
 
 MONTHS_RU_GEN = [
@@ -148,6 +148,9 @@ def generate():
     # Дата акта
     try:
         act_date = datetime.strptime(act_date_raw, "%Y-%m-%d").date()
+contract_number_clean = p["contract_number"].replace(" ", "").replace("/", "").replace("-", "")
+act_date_clean = act_date.strftime("%d%m%Y")
+act_number = f"{contract_number_clean}{act_date_clean}"
     except Exception:
         return render_template("form.html", fio_list=[pp["fio"] for pp in performers], today=date.today().isoformat(), error="Дата должна быть в формате ГГГГ-ММ-ДД."), 400
 
